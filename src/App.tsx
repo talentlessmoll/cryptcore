@@ -117,7 +117,7 @@ export default function App() {
       <div className="md:hidden flex items-center justify-between p-4 border-b border-white/10 bg-surface">
         <div className="flex items-center gap-2">
           <Shield className="w-6 h-6 text-accent" />
-          <h1 className="text-xl font-bold tracking-tight">Crypt Core</h1>
+          <h1 className="text-xl font-bold tracking-tight">CryptCore</h1>
         </div>
         <button onClick={() => setIsSidebarOpen(true)} className="p-2 hover:bg-white/5 rounded-lg">
           <Menu className="w-6 h-6" />
@@ -137,7 +137,7 @@ export default function App() {
             <div className="p-6 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <Shield className="w-8 h-8 text-accent" />
-                <h1 className="text-2xl font-bold tracking-tighter">Crypt Core</h1>
+                <h1 className="text-2xl font-bold tracking-tighter">CryptCore</h1>
               </div>
               <button onClick={() => setIsSidebarOpen(false)} className="md:hidden p-2 hover:bg-white/5 rounded-lg">
                 <X className="w-5 h-5" />
@@ -216,7 +216,7 @@ export default function App() {
         <footer className="p-6 border-t border-white/10 bg-surface/50 backdrop-blur-sm">
           <div className="max-w-4xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4">
             <p className="text-sm text-white/40">
-              © {new Date().getFullYear()} <span className="text-accent font-semibold">Crypt Core</span>. Built with precision and privacy in mind. Made by <span className="text-accent">osayuki</span>
+              © {new Date().getFullYear()} <span className="text-accent font-semibold">CryptCore</span>. Built with precision and privacy in mind. Made by <span className="text-accent">osayuki</span>
             </p>
             <div className="flex items-center gap-4">
               <span className="px-3 py-1 bg-accent/10 border border-accent/20 text-accent text-[10px] font-bold uppercase tracking-widest rounded-full">
@@ -316,11 +316,14 @@ function EncoderHub({ copyToClipboard }: { copyToClipboard: (t: string) => void 
 }
 
 function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: string) => void, showToast: (m: string) => void }) {
+  const [mode, setMode] = useState<'encrypt' | 'decrypt'>('encrypt');
   const [input, setInput] = useState('');
   const [password, setPassword] = useState('');
   const [salt, setSalt] = useState('crypt-core-default-salt');
+  const [iv, setIv] = useState('');
   const [iterations, setIterations] = useState(100000);
   const [output, setOutput] = useState('');
+  const [bundle, setBundle] = useState('');
   const [isFlashing, setIsFlashing] = useState(false);
 
   const triggerFlash = () => {
@@ -356,19 +359,27 @@ function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: 
     if (!input || !password) return;
     try {
       const key = await deriveKey(password, salt, iterations);
-      const iv = window.crypto.getRandomValues(new Uint8Array(12));
+      const ivBytes = window.crypto.getRandomValues(new Uint8Array(12));
       const encoder = new TextEncoder();
       const encrypted = await window.crypto.subtle.encrypt(
-        { name: 'AES-GCM', iv },
+        { name: 'AES-GCM', iv: ivBytes },
         key,
         encoder.encode(input)
       );
 
-      const combined = new Uint8Array(iv.length + encrypted.byteLength);
-      combined.set(iv);
-      combined.set(new Uint8Array(encrypted), iv.length);
+      const ciphertext = arrayBufferToBase64(encrypted);
+      const ivBase64 = arrayBufferToBase64(ivBytes.buffer);
       
-      setOutput(arrayBufferToBase64(combined.buffer));
+      setOutput(ciphertext);
+      
+      const bundleObj = {
+        ciphertext,
+        salt,
+        iv: ivBase64,
+        iterations
+      };
+      setBundle(JSON.stringify(bundleObj, null, 2));
+      
       triggerFlash();
       showToast('Encryption successful!');
     } catch (e) {
@@ -377,17 +388,19 @@ function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: 
   };
 
   const handleDecrypt = async () => {
-    if (!input || !password) return;
+    if (!input || !password || !salt || !iv) {
+      showToast('Missing required fields for decryption.');
+      return;
+    }
     try {
       const key = await deriveKey(password, salt, iterations);
-      const combined = new Uint8Array(base64ToArrayBuffer(input));
-      const iv = combined.slice(0, 12);
-      const data = combined.slice(12);
+      const ciphertextBytes = base64ToArrayBuffer(input);
+      const ivBytes = base64ToArrayBuffer(iv);
 
       const decrypted = await window.crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv },
+        { name: 'AES-GCM', iv: new Uint8Array(ivBytes) },
         key,
-        data
+        ciphertextBytes
       );
 
       const decoder = new TextDecoder();
@@ -395,7 +408,20 @@ function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: 
       triggerFlash();
       showToast('Decryption successful!');
     } catch (e) {
-      showToast('Decryption failed. Check password/salt.');
+      showToast('Decryption Failed: Invalid key or data');
+    }
+  };
+
+  const handleBundleInput = (val: string) => {
+    try {
+      const parsed = JSON.parse(val);
+      if (parsed.ciphertext) setInput(parsed.ciphertext);
+      if (parsed.salt) setSalt(parsed.salt);
+      if (parsed.iv) setIv(parsed.iv);
+      if (parsed.iterations) setIterations(parsed.iterations);
+      showToast('Bundle loaded successfully!');
+    } catch (e) {
+      // Not a valid JSON bundle, ignore
     }
   };
 
@@ -413,15 +439,18 @@ function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: 
     setInput('');
     setPassword('');
     setSalt('crypt-core-default-salt');
+    setIv('');
     setIterations(100000);
     setOutput('');
+    setBundle('');
     showToast('Vault wiped.');
   };
 
-  const pasteFromClipboard = async () => {
+  const pasteFromClipboard = async (target: 'input' | 'bundle') => {
     try {
       const text = await navigator.clipboard.readText();
-      setInput(text);
+      if (target === 'input') setInput(text);
+      else handleBundleInput(text);
       showToast('Pasted from clipboard!');
     } catch (e) {
       showToast('Failed to read clipboard.');
@@ -430,12 +459,46 @@ function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: 
 
   return (
     <div className="space-y-6">
+      {/* Mode Toggle */}
+      <div className="flex bg-surface rounded-xl p-1 border border-white/10 w-fit">
+        <button
+          onClick={() => setMode('encrypt')}
+          className={`px-6 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2 ${mode === 'encrypt' ? 'bg-accent text-white shadow-lg shadow-accent/20' : 'text-white/40 hover:text-white/60'}`}
+        >
+          <Lock className="w-4 h-4" /> Encrypt
+        </button>
+        <button
+          onClick={() => setMode('decrypt')}
+          className={`px-6 py-2 rounded-lg text-sm font-bold transition-all flex items-center gap-2 ${mode === 'decrypt' ? 'bg-accent text-white shadow-lg shadow-accent/20' : 'text-white/40 hover:text-white/60'}`}
+        >
+          <Unlock className="w-4 h-4" /> Decrypt
+        </button>
+      </div>
+
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         <div className="space-y-4">
+          {mode === 'decrypt' && (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-medium text-white/60">Import Bundle (JSON)</label>
+                <button onClick={() => pasteFromClipboard('bundle')} className="text-xs text-accent hover:underline flex items-center gap-1">
+                  <ClipboardPaste className="w-3 h-3" /> Paste Bundle
+                </button>
+              </div>
+              <textarea
+                onChange={(e) => handleBundleInput(e.target.value)}
+                className="w-full h-24 bg-surface border border-white/10 rounded-2xl p-4 focus:outline-none focus:border-accent transition-all resize-none font-mono text-xs"
+                placeholder="Paste the combined bundle JSON here to auto-fill fields..."
+              />
+            </div>
+          )}
+
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="text-sm font-medium text-white/60">Input (Plaintext or Base64 Cipher)</label>
-              <button onClick={pasteFromClipboard} className="text-xs text-accent hover:underline flex items-center gap-1">
+              <label className="text-sm font-medium text-white/60">
+                {mode === 'encrypt' ? 'Plaintext Input' : 'Ciphertext (Base64)'}
+              </label>
+              <button onClick={() => pasteFromClipboard('input')} className="text-xs text-accent hover:underline flex items-center gap-1">
                 <ClipboardPaste className="w-3 h-3" /> Paste
               </button>
             </div>
@@ -443,13 +506,13 @@ function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: 
               value={input}
               onChange={(e) => setInput(e.target.value)}
               className="w-full h-40 bg-surface border border-white/10 rounded-2xl p-4 focus:outline-none focus:border-accent transition-all resize-none font-mono text-sm"
-              placeholder="Enter data to encrypt or decrypt..."
+              placeholder={mode === 'encrypt' ? "Enter data to encrypt..." : "Enter ciphertext to decrypt..."}
             />
           </div>
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <label className="text-sm font-medium text-white/60">Master Password</label>
+              <label className="text-sm font-medium text-white/60">Passphrase</label>
               <button onClick={generateRandomKey} className="text-xs text-accent hover:underline flex items-center gap-1">
                 <RefreshCw className="w-3 h-3" /> Random
               </button>
@@ -465,7 +528,7 @@ function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: 
         </div>
 
         <div className="space-y-4">
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-2">
               <label className="text-sm font-medium text-white/60">Salt</label>
               <input
@@ -476,14 +539,25 @@ function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: 
               />
             </div>
             <div className="space-y-2">
-              <label className="text-sm font-medium text-white/60">PBKDF2 Iterations</label>
+              <label className="text-sm font-medium text-white/60">IV (Base64)</label>
               <input
-                type="number"
-                value={iterations}
-                onChange={(e) => setIterations(parseInt(e.target.value) || 0)}
+                type="text"
+                value={iv}
+                onChange={(e) => setIv(e.target.value)}
                 className="w-full bg-surface border border-white/10 rounded-xl px-4 py-2 focus:outline-none focus:border-accent transition-all text-xs"
+                placeholder={mode === 'encrypt' ? "Auto-generated" : "Required for decryption"}
               />
             </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="text-sm font-medium text-white/60">PBKDF2 Iterations</label>
+            <input
+              type="number"
+              value={iterations}
+              onChange={(e) => setIterations(parseInt(e.target.value) || 0)}
+              className="w-full bg-surface border border-white/10 rounded-xl px-4 py-2 focus:outline-none focus:border-accent transition-all text-xs"
+            />
           </div>
 
           <div className="space-y-2">
@@ -508,19 +582,36 @@ function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: 
         </div>
       </div>
 
+      {mode === 'encrypt' && bundle && (
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <label className="text-sm font-medium text-white/60">Combined Bundle (JSON)</label>
+            <button onClick={() => copyToClipboard(bundle)} className="text-xs text-accent hover:underline flex items-center gap-1">
+              <Copy className="w-3 h-3" /> Copy Bundle
+            </button>
+          </div>
+          <pre className="w-full bg-surface border border-white/10 rounded-2xl p-4 font-mono text-[10px] text-white/80 overflow-x-auto">
+            {bundle}
+          </pre>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center gap-4 pt-4">
-        <button
-          onClick={handleEncrypt}
-          className="flex-1 min-w-[140px] flex items-center justify-center gap-2 bg-accent text-white font-bold py-3 rounded-xl shadow-lg shadow-accent/20 hover:scale-[1.02] active:scale-[0.98] transition-all"
-        >
-          <Lock className="w-4 h-4" /> Encrypt
-        </button>
-        <button
-          onClick={handleDecrypt}
-          className="flex-1 min-w-[140px] flex items-center justify-center gap-2 bg-white/5 border border-white/10 text-white font-bold py-3 rounded-xl hover:bg-white/10 transition-all"
-        >
-          <Unlock className="w-4 h-4" /> Decrypt
-        </button>
+        {mode === 'encrypt' ? (
+          <button
+            onClick={handleEncrypt}
+            className="flex-1 min-w-[140px] flex items-center justify-center gap-2 bg-accent text-white font-bold py-3 rounded-xl shadow-lg shadow-accent/20 hover:scale-[1.02] active:scale-[0.98] transition-all"
+          >
+            <Lock className="w-4 h-4" /> Run Encryption
+          </button>
+        ) : (
+          <button
+            onClick={handleDecrypt}
+            className="flex-1 min-w-[140px] flex items-center justify-center gap-2 bg-accent text-white font-bold py-3 rounded-xl shadow-lg shadow-accent/20 hover:scale-[1.02] active:scale-[0.98] transition-all"
+          >
+            <Unlock className="w-4 h-4" /> Run Decryption
+          </button>
+        )}
         <button
           onClick={panic}
           className="px-6 flex items-center justify-center gap-2 bg-red-500/10 border border-red-500/20 text-red-500 font-bold py-3 rounded-xl hover:bg-red-500 hover:text-white transition-all"
@@ -531,6 +622,7 @@ function EncryptionVault({ copyToClipboard, showToast }: { copyToClipboard: (t: 
     </div>
   );
 }
+
 
 function HashingModule({ copyToClipboard }: { copyToClipboard: (t: string) => void }) {
   const [input, setInput] = useState('');

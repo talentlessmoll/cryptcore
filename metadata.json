@@ -1,5 +1,5 @@
 {
-  "name": "Crypt Core",
+  "name": "CryptCore",
   "description": "High-performance, client-side encryption and encoding suite built with Web Crypto API.",
   "requestFramePermissions": []
 }
